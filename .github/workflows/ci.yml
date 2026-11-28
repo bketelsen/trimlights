@@ -42,7 +42,7 @@ jobs:
           version: '11.25.0'
       # The locked golangci-lint, checksum-verified, as `mise install` does
       # (frostyard/core ADR-0043; ADR-0016).
-      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           install: true
           install_args: golangci-lint
