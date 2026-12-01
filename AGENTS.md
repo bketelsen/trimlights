@@ -87,6 +87,9 @@ This repository follows frostyard/core's repository baseline
   (Brian, T647c, 2026-11-01).
 - Dependabot also ignores `@types/node` majors: the types follow the Node 24
   runtime that CI pins (Brian, T647a, 2026-11-01).
+- When the Dependabot schedule or grouping changes, update
+  [docs/design/application.md](docs/design/application.md) in the same change so
+  the design states the configured policy.
 
 ## Repository boundary
 

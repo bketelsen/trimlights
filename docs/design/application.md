@@ -441,7 +441,10 @@ The [Compose example](../../deploy/compose.example.yaml) runs
 `/trimlight healthcheck`, which requests the loopback `/readyz` endpoint and
 exits nonzero on any status other than 200, a timeout, a refused connection or
 a redirect. See the [local service contract](../specs/local-service.md).
-Dependabot proposes weekly Go module, web package and action pin updates.
+Dependabot proposes grouped monthly version updates for Go modules, web
+packages, container images and action pins. It runs on the 1st of the month
+and opens at most 1 version-update pull request for each configured ecosystem
+and run.
 It ignores `golang.org/x/crypto/x509roots/fallback`: that nested module has no
 version tags, and Dependabot takes the parent module's tag, which does not
 contain the package, so its CA roots are updated by hand with
