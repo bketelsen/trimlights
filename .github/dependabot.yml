@@ -1,16 +1,21 @@
-# Weekly dependency updates (issue #20). Minor and patch updates are grouped
-# per ecosystem; major updates arrive as single PRs. Each manifest has an entry
-# (frostyard/core ADR-0071, baseline row B13). Dependabot alerts and security
-# updates are repository settings, not part of this file.
+# Monthly dependency updates (issue #20; frostyard/core ADR-0089 and ADR-0075).
+# Each ecosystem has 1 entry, and GitHub runs version updates on the 1st of the
+# month. Each entry has 1 `patterns: ["*"]` group, so it opens at most 1
+# version-update pull request for each run. The group has no `applies-to`, so
+# security updates stay 1 pull request each and follow their alerts, not this
+# schedule. Dependabot alerts and security updates are repository settings,
+# not part of this file. Model:
+# https://github.com/frostyard/core/blob/main/.github/dependabot.yml
+# https://github.com/frostyard/core/blob/main/docs/adr/0089-run-dependabot-version-updates-monthly-in-one-entry-per-ecosystem.md
 version: 2
 updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
-      go-minor-patch:
-        update-types: [minor, patch]
+      go:
+        patterns: ["*"]
     # golang.org/x/crypto/x509roots/fallback (the CA roots of the scratch image)
     # is a nested module with no version tags, only pseudo-versions. Dependabot
     # takes the tag of golang.org/x/crypto (v0.58.0 on 2026-10-31), which does
@@ -24,11 +29,11 @@ updates:
   - package-ecosystem: npm
     directory: /web
     schedule:
-      interval: weekly
+      interval: monthly
     versioning-strategy: increase
     groups:
-      web-minor-patch:
-        update-types: [minor, patch]
+      web:
+        patterns: ["*"]
     # @types/node follows the Node runtime major, which stays on 24: CI pins
     # node-version 24.19.0 and web/package.json has engines.node >=24.19.0
     # (Brian, 2026-11-01). Newer type majors could accept APIs that Node 24
@@ -42,13 +47,16 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    groups:
+      docker:
+        patterns: ["*"]
 
   # Keeps the SHA pins and their version comments in .github/workflows current.
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
-      actions-minor-patch:
-        update-types: [minor, patch]
+      actions:
+        patterns: ["*"]
