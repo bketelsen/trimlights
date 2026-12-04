@@ -10,7 +10,7 @@ export default defineConfig(
   js.configs.recommended,
   tseslint.configs.recommended,
   {
-    files: ['src/**/*.{ts,tsx}'],
+    files: ['src/**/*.{ts,tsx}', 'browser-tests/**/*.tsx'],
     languageOptions: { globals: globals.browser },
   },
   {
@@ -27,7 +27,7 @@ export default defineConfig(
     },
   },
   {
-    files: ['*.{js,ts}', 'scripts/**/*.mjs', 'src/**/*.mjs'],
+    files: ['*.{js,ts}', 'scripts/**/*.mjs', 'src/**/*.mjs', 'browser-tests/**/*.mjs'],
     languageOptions: { globals: globals.node },
   },
 );

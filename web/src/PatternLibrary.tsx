@@ -12,6 +12,7 @@ import {
 import { copyName } from './uiText';
 import type { Design, SavedPattern } from './pattern';
 import { PreviewClock } from './previewClock';
+import { useUnloadWarning } from './unloadWarning';
 
 export function StripPreview({ design }: { design: Design }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -197,12 +198,7 @@ export function PatternLibrary({
       sequence.current++;
     };
   }, []);
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  useUnloadWarning(dirty);
   const report = useCallback(
     (e: unknown) => {
       if (e instanceof SignedOut) onError(e);

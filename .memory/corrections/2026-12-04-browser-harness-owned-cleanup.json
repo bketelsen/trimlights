@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-04",
+  "scope": "browser-tests",
+  "correction": "A browser harness removes its temporary paths only after the browser's whole process group has exited, and removes only paths its own run created, on success and on failure.",
+  "evidence": "bketelsen/trimlights groom/share-unsaved-edit-warning after 7c307f8bf3c6ba4944af0c02e88d5bd55583a215: an independent review reproduced a Chromium profile reappearing after removal 12 of 12 runs, because the runner killed the browser and removed its profile without waiting for its children. browser-tests/cleanup.test.mjs now shows the race deterministically and its group-exit check fails when the exit wait is removed; Chromium 156.0.8078.114.",
+  "promoted_to": ""
+}
