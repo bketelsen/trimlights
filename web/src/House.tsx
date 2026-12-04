@@ -22,6 +22,7 @@ import {
 } from './house';
 import type { CanvasMode, Layout, Mapping, Photo, Run, SavedHouse, View } from './house';
 import type { SavedPattern } from './pattern';
+import { useUnloadWarning } from './unloadWarning';
 
 function download(layout: Layout) {
   const url = URL.createObjectURL(
@@ -140,12 +141,7 @@ export function House({
     onDirty(dirty);
   }, [dirty, onDirty]);
   useEffect(() => () => onDirty(false), [onDirty]);
-  useEffect(() => {
-    if (!dirty) return;
-    const before = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener('beforeunload', before);
-    return () => window.removeEventListener('beforeunload', before);
-  }, [dirty]);
+  useUnloadWarning(dirty);
   function checkpoint() {
     if (!draftRef.current) return;
     past.current = [...past.current.slice(-49), clone(draftRef.current)];

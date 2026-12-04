@@ -6,6 +6,7 @@ import { APIError, request, SignedOut, userMessage } from './api';
 import { LiveStatus } from './LiveRegion';
 import { copyName } from './uiText';
 import type { SavedPattern } from './pattern';
+import { useUnloadWarning } from './unloadWarning';
 
 export type Action = { kind: 'off' | 'pattern'; pattern_id?: string; revision?: number };
 type Boundary = { kind: 'clock' | 'sunrise' | 'sunset'; time?: string; offset_minutes?: number };
@@ -207,12 +208,7 @@ export function Schedule({
     onDirty(dirty);
     return () => onDirty(false);
   }, [dirty, onDirty]);
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  useUnloadWarning(dirty);
   const load = useCallback(
     async (force = false) => {
       if (importing.current) return;
