@@ -60,3 +60,16 @@ team's organization standard:
   checks each file's name, content and form, and fails while the old single
   corrections file exists. It reads only the working tree, so it does not catch
   a removed, renamed or changed record.
+- [ADR-0075](https://github.com/frostyard/core/blob/main/docs/adr/0075-batch-routine-pull-requests.md):
+  each Dependabot `updates` entry has exactly 1 group with `patterns: ["*"]`, so
+  the entry opens at most 1 version-update pull request for each run. The group
+  has no `applies-to: security-updates`, so security updates stay 1 pull request
+  each and follow their alerts.
+  [ADR-0089](https://github.com/frostyard/core/blob/main/docs/adr/0089-run-dependabot-version-updates-monthly-in-one-entry-per-ecosystem.md):
+  version updates run monthly, in a `schedule` that holds only
+  `interval: monthly` (no `day`, `time`, `timezone` or `cronjob`), with 1 entry
+  for each ecosystem (manifests in several directories go in its `directories`
+  list) and no `group-by`. Their monthly policy supersedes Trimlights
+  [ADR-0015](adr/0015-versioned-attested-images.md)'s historical weekly
+  Dependabot cadence; ADR-0015 stays Accepted as the record of the image release
+  decision. `internal/workflowcheck` checks row B13 against both ADRs.
