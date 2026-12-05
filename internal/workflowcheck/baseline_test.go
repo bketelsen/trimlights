@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // repoFiles returns every file of the repository as a path from its root with
@@ -1173,164 +1175,157 @@ type dependabotEntry struct {
 	directories []string
 }
 
-// unquote removes the matching quotes that wrap a YAML scalar.
-func unquote(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) >= 2 {
-		if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
-			return value[1 : len(value)-1]
+// mappingValue returns the value of key in a YAML mapping node.
+func mappingValue(node *yaml.Node, key string) (*yaml.Node, bool) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil, false
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			return node.Content[i+1], true
 		}
 	}
-	return value
+	return nil, false
 }
 
-// blockFields returns the fields below parent: the fields after it that are
-// indented deeper, up to the next field at its indent or above.
-func blockFields(fields []yamlField, parent yamlField) []yamlField {
-	start := -1
-	for i, f := range fields {
-		if f == parent {
-			start = i
-			break
-		}
+// mappingKeys returns the keys of a YAML mapping node.
+func mappingKeys(node *yaml.Node) ([]*yaml.Node, bool) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil, false
 	}
-	if start < 0 {
-		return nil
+	keys := make([]*yaml.Node, 0, len(node.Content)/2)
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		keys = append(keys, node.Content[i])
 	}
-	var out []yamlField
-	for _, f := range fields[start+1:] {
-		if f.indent <= parent.indent {
-			break
-		}
-		out = append(out, f)
-	}
-	return out
+	return keys, true
 }
 
-// directFields returns the keys of a mapping block: the fields at the block's
-// smallest indent. Deeper fields belong to a key's own block.
-func directFields(fields []yamlField) []yamlField {
-	if len(fields) == 0 {
-		return nil
+// scalarValue returns the value of a YAML scalar node.
+func scalarValue(node *yaml.Node) (string, bool) {
+	if node == nil || node.Kind != yaml.ScalarNode {
+		return "", false
 	}
-	min := fields[0].indent
-	for _, f := range fields {
-		if f.indent < min {
-			min = f.indent
-		}
-	}
-	var out []yamlField
-	for _, f := range fields {
-		if f.indent == min {
-			out = append(out, f)
-		}
-	}
-	return out
+	return node.Value, true
 }
 
-// blockList returns the items of the block sequence below f, whose own line
-// holds no value (patterns: followed by - "*").
-func blockList(text string, f yamlField) []string {
-	lines := strings.Split(text, "\n")
-	var out []string
-	for _, raw := range lines[f.line:] {
-		line := stripComment(strings.TrimRight(raw, "\r"))
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		if indentOf(line) <= f.indent {
-			break
-		}
-		content := strings.TrimSpace(line)
-		if strings.HasPrefix(content, "- ") {
-			out = append(out, unquote(content[2:]))
-		}
+// scalarList returns the values of a YAML sequence of nonblank scalars.
+func scalarList(node *yaml.Node) ([]string, bool) {
+	if node == nil || node.Kind != yaml.SequenceNode {
+		return nil, false
 	}
-	return out
+	values := make([]string, 0, len(node.Content))
+	for _, item := range node.Content {
+		value, ok := scalarValue(item)
+		if !ok || strings.TrimSpace(value) == "" {
+			return nil, false
+		}
+		values = append(values, value)
+	}
+	return values, true
 }
 
-// listValues returns the items of a YAML flow list ([a, b]) or block sequence
-// (a lone value is 1 item).
-func listValues(text string, f yamlField) []string {
-	value := strings.TrimSpace(f.value)
-	if strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]") {
-		inner := strings.TrimSpace(value[1 : len(value)-1])
-		if inner == "" {
-			return nil
-		}
-		var out []string
-		for _, item := range strings.Split(inner, ",") {
-			if item = unquote(item); item != "" {
-				out = append(out, item)
-			}
-		}
-		return out
-	}
-	if value == "" {
-		return blockList(text, f)
-	}
-	return []string{unquote(value)}
-}
-
-// dependabotEntries returns the updates entries of a Dependabot configuration
-// and the row B13 findings on their shape, from frostyard/core ADR-0089 and
-// ADR-0075: each ecosystem has 1 entry whose schedule holds only
+// dependabotEntries decodes a Dependabot configuration and returns its updates
+// entries and the row B13 findings on their shape, from frostyard/core ADR-0089
+// and ADR-0075: each ecosystem has 1 entry whose schedule holds only
 // interval: monthly, and each entry has 1 group whose only setting is
-// patterns: ["*"]. The group has no group-by or applies-to, so security
-// updates stay 1 pull request each, and no exclude-patterns or update-types,
-// so it catches every otherwise eligible version update. Other settings
-// (ignore, labels, versioning-strategy, cooldown and so on) stay per entry.
+// patterns: ["*"]. The group has no group-by or applies-to, so security updates
+// stay 1 pull request each, and no exclude-patterns or update-types, so it
+// catches every otherwise eligible version update. Other entry settings
+// (ignore, labels, versioning-strategy, cooldown and so on) stay untouched.
 func dependabotEntries(text string) ([]dependabotEntry, []string) {
-	fields := scanYAML([]byte(text))
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		return nil, []string{"not valid YAML: " + err.Error()}
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, []string{"the document is not a YAML mapping"}
+	}
+	root := doc.Content[0]
+	updates, ok := mappingValue(root, "updates")
+	if !ok || updates.Kind != yaml.SequenceNode || len(updates.Content) == 0 {
+		return nil, []string{"updates is not a nonempty YAML sequence"}
+	}
+
 	var entries []dependabotEntry
 	var findings []string
-	seen := make(map[int]bool)
-	for _, f := range fields {
-		if f.key != "package-ecosystem" || f.item == 0 || seen[f.item] {
+	for i, item := range updates.Content {
+		position := fmt.Sprintf("updates item %d (line %d)", i+1, item.Line)
+		if item.Kind != yaml.MappingNode {
+			findings = append(findings, position+": not a mapping")
 			continue
 		}
-		seen[f.item] = true
-		eco := unquote(f.value)
-		if eco == "" {
-			findings = append(findings, fmt.Sprintf("line %d: entry has no package-ecosystem", f.line))
+		ecoNode, hasEco := mappingValue(item, "package-ecosystem")
+		eco, isScalar := scalarValue(ecoNode)
+		if !hasEco || !isScalar || strings.TrimSpace(eco) == "" {
+			findings = append(findings, position+": no package-ecosystem")
 			continue
 		}
+
 		var dirs []string
-		if d, ok := itemField(fields, f.item, "directory"); ok {
-			dirs = []string{normalizeDir(unquote(d.value))}
-		} else if d, ok := itemField(fields, f.item, "directories"); ok {
-			for _, dir := range listValues(text, d) {
-				dirs = append(dirs, normalizeDir(dir))
+		dirNode, hasDir := mappingValue(item, "directory")
+		dirsNode, hasDirs := mappingValue(item, "directories")
+		switch {
+		case hasDir && hasDirs:
+			findings = append(findings, eco+": entry has both directory and directories")
+		case hasDir:
+			dir, ok := scalarValue(dirNode)
+			if !ok || dir == "" {
+				findings = append(findings, eco+": directory is not a scalar path")
+			} else {
+				dirs = []string{normalizeDir(dir)}
 			}
-		}
-		if len(dirs) == 0 {
+		case hasDirs:
+			values, ok := scalarList(dirsNode)
+			if !ok || len(values) == 0 {
+				findings = append(findings, eco+": directories is not a nonempty sequence of scalar paths")
+			} else {
+				for _, dir := range values {
+					dirs = append(dirs, normalizeDir(dir))
+				}
+			}
+		default:
 			findings = append(findings, eco+": entry has no directory or directories")
 		}
 		label := eco + " " + strings.Join(dirs, ", ")
 
-		schedule, ok := itemField(fields, f.item, "schedule")
-		if !ok {
-			findings = append(findings, label+": no schedule")
-		} else if keys := directFields(blockFields(fields, schedule)); len(keys) != 1 ||
-			keys[0].key != "interval" || unquote(keys[0].value) != "monthly" {
+		schedule, ok := mappingValue(item, "schedule")
+		scheduleKeys, isMapping := mappingKeys(schedule)
+		if !ok || !isMapping || len(scheduleKeys) != 1 || scheduleKeys[0].Value != "interval" {
+			findings = append(findings, label+": schedule is not only interval: monthly")
+		} else if interval, ok := scalarValue(schedule.Content[1]); !ok || interval != "monthly" {
 			findings = append(findings, label+": schedule is not only interval: monthly")
 		}
 
-		groups, ok := itemField(fields, f.item, "groups")
+		groups, ok := mappingValue(item, "groups")
 		if !ok {
 			findings = append(findings, label+": no groups")
-		} else if groupKeys := directFields(blockFields(fields, groups)); len(groupKeys) != 1 {
+			continue
+		}
+		groupKeys, isMapping := mappingKeys(groups)
+		if !isMapping {
+			findings = append(findings, label+": groups is not a mapping")
+			continue
+		}
+		if len(groupKeys) != 1 {
 			findings = append(findings, fmt.Sprintf("%s: %d groups, want 1", label, len(groupKeys)))
-		} else {
-			body := directFields(blockFields(fields, groupKeys[0]))
-			if len(body) != 1 || body[0].key != "patterns" {
-				findings = append(findings, label+": the group has a setting besides patterns (group-by, applies-to, exclude-patterns or update-types)")
-			} else if got := listValues(text, body[0]); !slices.Equal(got, []string{"*"}) {
-				findings = append(findings, fmt.Sprintf("%s: group patterns are %v, want [\"*\"]", label, got))
-			}
+			continue
+		}
+		body, ok := mappingValue(groups, groupKeys[0].Value)
+		bodyKeys, isMapping := mappingKeys(body)
+		if !ok || !isMapping {
+			findings = append(findings, label+": the group is not a mapping")
+			continue
+		}
+		if len(bodyKeys) != 1 || bodyKeys[0].Value != "patterns" {
+			findings = append(findings, label+": the group has a setting besides patterns (group-by, applies-to, exclude-patterns or update-types)")
+			continue
+		}
+		patterns, _ := mappingValue(body, "patterns")
+		if values, ok := scalarList(patterns); !ok || !slices.Equal(values, []string{"*"}) {
+			findings = append(findings, label+`: group patterns are not exactly ["*"]`)
 		}
 
-		entries = append(entries, dependabotEntry{line: f.line, ecosystem: eco, directories: dirs})
+		entries = append(entries, dependabotEntry{line: item.Line, ecosystem: eco, directories: dirs})
 	}
 
 	counts := make(map[string]int)
@@ -1347,8 +1342,8 @@ func dependabotEntries(text string) ([]dependabotEntry, []string) {
 }
 
 // dependabotCoverage returns the number of manifests, each manifest that no
-// entry covers (ecosystem and directory, globs allowed), and whether an entry
-// covers github-actions at "/".
+// entry covers (ecosystem and directory), and whether an entry covers
+// github-actions at "/".
 func dependabotCoverage(files []string, entries []dependabotEntry) (int, []string, bool) {
 	actions := false
 	for _, e := range entries {
@@ -1371,16 +1366,8 @@ func dependabotCoverage(files []string, entries []dependabotEntry) (int, []strin
 		}
 		covered := false
 		for _, e := range entries {
-			if e.ecosystem != eco {
-				continue
-			}
-			for _, d := range e.directories {
-				if d == want {
-					covered = true
-				}
-				if match, err := path.Match(d, want); err == nil && match {
-					covered = true
-				}
+			if e.ecosystem == eco && slices.Contains(e.directories, want) {
+				covered = true
 			}
 		}
 		if !covered {
@@ -1426,9 +1413,9 @@ func TestDependabotCoversManifests(t *testing.T) {
 	t.Logf("%d manifests, %d Dependabot entries", manifests, len(entries))
 }
 
-// TestDependabotEntries checks the row B13 shape rules on the manifest list and
-// on the shapes that must fail, including a weekly cadence, an extra or missing
-// group and a filtering group.
+// TestDependabotEntries checks the row B13 shape rules on a valid entry and on
+// the shapes that must fail: a weekly cadence, a scalar group pattern, an extra
+// or missing group, and a nested or malformed updates list.
 func TestDependabotEntries(t *testing.T) {
 	const good = `version: 2
 updates:
@@ -1442,8 +1429,6 @@ updates:
     ignore:
       - dependency-name: golang.org/x/crypto/x509roots/fallback
 `
-	const entry = `- package-ecosystem: gomod`
-	const weekly = `interval: monthly`
 	const groups = "    groups:\n      go:\n        patterns: [\"*\"]\n"
 	for _, tc := range []struct {
 		name string
@@ -1451,19 +1436,30 @@ updates:
 		want []string
 	}{
 		{name: "monthly with 1 catch-all group", doc: good},
-		{name: "weekly cadence", doc: strings.Replace(good, weekly, "interval: weekly", 1), want: []string{"schedule is not only interval: monthly"}},
-		{name: "a day in the schedule", doc: strings.Replace(good, weekly, weekly+"\n      day: monday", 1), want: []string{"schedule is not only interval: monthly"}},
-		{name: "no schedule", doc: strings.Replace(good, "    schedule:\n      interval: monthly\n", "", 1), want: []string{"no schedule"}},
+		{name: "weekly cadence", doc: strings.Replace(good, "interval: monthly", "interval: weekly", 1), want: []string{"schedule is not only interval: monthly"}},
+		{name: "a day in the schedule", doc: strings.Replace(good, "interval: monthly", "interval: monthly\n      day: monday", 1), want: []string{"schedule is not only interval: monthly"}},
+		{name: "no schedule", doc: strings.Replace(good, "    schedule:\n      interval: monthly\n", "", 1), want: []string{"schedule is not only interval: monthly"}},
 		{name: "no groups", doc: strings.Replace(good, groups, "", 1), want: []string{"no groups"}},
 		{name: "a second group", doc: strings.Replace(good, groups, groups+"      extra:\n        patterns: [\"*\"]\n", 1), want: []string{"2 groups, want 1"}},
-		{name: "patterns are not star only", doc: strings.Replace(good, `patterns: ["*"]`, `patterns: ["golang.org/x/*"]`, 1), want: []string{"group patterns are"}},
+		{name: "patterns are not star only", doc: strings.Replace(good, `patterns: ["*"]`, `patterns: ["golang.org/x/*"]`, 1), want: []string{"group patterns are not exactly"}},
+		{name: "scalar patterns", doc: strings.Replace(good, `patterns: ["*"]`, `patterns: "*"`, 1), want: []string{"group patterns are not exactly"}},
 		{name: "security applies-to", doc: strings.Replace(good, groups, "    groups:\n      go:\n        patterns: [\"*\"]\n        applies-to: security-updates\n", 1), want: []string{"a setting besides patterns"}},
 		{name: "group-by", doc: strings.Replace(good, groups, "    groups:\n      go:\n        patterns: [\"*\"]\n        group-by: dependency-name\n", 1), want: []string{"a setting besides patterns"}},
 		{name: "exclude-patterns filters the group", doc: strings.Replace(good, groups, "    groups:\n      go:\n        patterns: [\"*\"]\n        exclude-patterns: [\"example.com/*\"]\n", 1), want: []string{"a setting besides patterns"}},
 		{name: "block list patterns", doc: strings.Replace(good, `patterns: ["*"]`, "patterns:\n          - \"*\"", 1)},
+		{name: "flow schedule mapping", doc: strings.Replace(good, "    schedule:\n      interval: monthly", "    schedule: {interval: monthly}", 1)},
 		{name: "directories shape", doc: strings.Replace(good, "    directory: /", `    directories: ["/"]`, 1)},
 		{name: "no directory", doc: strings.Replace(good, "    directory: /\n", "", 1), want: []string{"no directory or directories"}},
-		{name: "a second entry for 1 ecosystem", doc: good + "  " + entry + "\n    directory: /web\n    schedule:\n      interval: monthly\n    groups:\n      go:\n        patterns: [\"*\"]\n", want: []string{"gomod: 2 entries, want 1"}},
+		{name: "directory is a sequence", doc: strings.Replace(good, "    directory: /", `    directory: ["/"]`, 1), want: []string{"directory is not a scalar path"}},
+		{name: "both directory and directories", doc: strings.Replace(good, "    directory: /", "    directory: /\n    directories: [\"/web\"]", 1), want: []string{"both directory and directories"}},
+		{name: "an item with no package-ecosystem", doc: strings.Replace(good, "  - package-ecosystem: gomod\n", "  -\n", 1), want: []string{"no package-ecosystem"}},
+		{name: "an item that is not a mapping", doc: "version: 2\nupdates:\n  - gomod\n", want: []string{"not a mapping"}},
+		{name: "a nested item", doc: "version: 2\nupdates:\n  - [gomod]\n", want: []string{"not a mapping"}},
+		{name: "invalid YAML", doc: "version: 2\nupdates: [\n", want: []string{"not valid YAML"}},
+		{name: "updates is not a sequence", doc: "version: 2\nupdates: {}\n", want: []string{"updates is not a nonempty YAML sequence"}},
+		{name: "no updates", doc: "version: 2\n", want: []string{"updates is not a nonempty YAML sequence"}},
+		{name: "groups is not a mapping", doc: strings.Replace(good, groups, "    groups: []\n", 1), want: []string{"groups is not a mapping"}},
+		{name: "a second entry for 1 ecosystem", doc: good + "  - package-ecosystem: gomod\n    directory: /web\n    schedule:\n      interval: monthly\n    groups:\n      go:\n        patterns: [\"*\"]\n", want: []string{"gomod: 2 entries, want 1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, findings := dependabotEntries(tc.doc)
