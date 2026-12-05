@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // repoFiles returns every file of the repository as a path from its root with
@@ -1166,43 +1168,199 @@ func normalizeDir(dir string) string {
 	return strings.TrimSuffix(dir, "/")
 }
 
-// TestDependabotCoversManifests guards row B13 of frostyard/core
-// docs/specs/repository-baseline.md: .github/dependabot.yml has 1 entry for
-// each manifest of the repository, and the github-actions entry at "/".
-func TestDependabotCoversManifests(t *testing.T) {
-	const name = ".github/dependabot.yml"
-	fields := readYAML(t, name)
-	version, ok := topLevel(fields, "version")
-	if !ok {
-		t.Fatalf("%s: no version", name)
+// dependabotEntry is 1 item of the updates list of .github/dependabot.yml.
+type dependabotEntry struct {
+	line        int
+	ecosystem   string
+	directories []string
+}
+
+// mappingValue returns the value of key in a YAML mapping node.
+func mappingValue(node *yaml.Node, key string) (*yaml.Node, bool) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil, false
 	}
-	if version.value != "2" {
-		t.Errorf("%s:%d: version is %q, want 2", name, version.line, version.value)
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			return node.Content[i+1], true
+		}
+	}
+	return nil, false
+}
+
+// mappingKeys returns the keys of a YAML mapping node.
+func mappingKeys(node *yaml.Node) ([]*yaml.Node, bool) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil, false
+	}
+	keys := make([]*yaml.Node, 0, len(node.Content)/2)
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		keys = append(keys, node.Content[i])
+	}
+	return keys, true
+}
+
+// scalarValue returns the value of a YAML scalar node.
+func scalarValue(node *yaml.Node) (string, bool) {
+	if node == nil || node.Kind != yaml.ScalarNode {
+		return "", false
+	}
+	return node.Value, true
+}
+
+// scalarList returns the values of a YAML sequence of nonblank scalars.
+func scalarList(node *yaml.Node) ([]string, bool) {
+	if node == nil || node.Kind != yaml.SequenceNode {
+		return nil, false
+	}
+	values := make([]string, 0, len(node.Content))
+	for _, item := range node.Content {
+		value, ok := scalarValue(item)
+		if !ok || strings.TrimSpace(value) == "" {
+			return nil, false
+		}
+		values = append(values, value)
+	}
+	return values, true
+}
+
+// dependabotEntries decodes a Dependabot configuration and returns its updates
+// entries and the row B13 findings on their shape, from frostyard/core ADR-0089
+// and ADR-0075: each ecosystem has 1 entry whose schedule holds only
+// interval: monthly, and each entry has 1 group whose only setting is
+// patterns: ["*"]. The group has no group-by or applies-to, so security updates
+// stay 1 pull request each, and no exclude-patterns or update-types, so it
+// catches every otherwise eligible version update. Other entry settings
+// (ignore, labels, versioning-strategy, cooldown and so on) stay untouched.
+func dependabotEntries(text string) ([]dependabotEntry, []string) {
+	// A yaml.Node keeps both halves of a duplicate mapping key, and a lookup
+	// would take the first, so decode into a map first: yaml.v3 rejects a
+	// duplicate key at any depth, as core's B13 check does.
+	var value any
+	if err := yaml.Unmarshal([]byte(text), &value); err != nil {
+		return nil, []string{"the file is not valid YAML: " + err.Error()}
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		return nil, []string{"the file is not valid YAML: " + err.Error()}
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, []string{"the document is not a YAML mapping"}
+	}
+	root := doc.Content[0]
+	updates, ok := mappingValue(root, "updates")
+	if !ok || updates.Kind != yaml.SequenceNode || len(updates.Content) == 0 {
+		return nil, []string{"updates is not a nonempty YAML sequence"}
 	}
 
-	covered := make(map[[2]string]bool)
-	actions := false
-	for _, f := range fields {
-		if f.key != "package-ecosystem" {
+	var entries []dependabotEntry
+	var findings []string
+	for i, item := range updates.Content {
+		position := fmt.Sprintf("updates item %d (line %d)", i+1, item.Line)
+		if item.Kind != yaml.MappingNode {
+			findings = append(findings, position+": not a mapping")
 			continue
 		}
-		dir, ok := itemField(fields, f.item, "directory")
+		ecoNode, hasEco := mappingValue(item, "package-ecosystem")
+		eco, isScalar := scalarValue(ecoNode)
+		if !hasEco || !isScalar || strings.TrimSpace(eco) == "" {
+			findings = append(findings, position+": no package-ecosystem")
+			continue
+		}
+
+		var dirs []string
+		dirNode, hasDir := mappingValue(item, "directory")
+		dirsNode, hasDirs := mappingValue(item, "directories")
+		switch {
+		case hasDir && hasDirs:
+			findings = append(findings, eco+": entry has both directory and directories")
+		case hasDir:
+			dir, ok := scalarValue(dirNode)
+			if !ok || dir == "" {
+				findings = append(findings, eco+": directory is not a scalar path")
+			} else {
+				dirs = []string{normalizeDir(dir)}
+			}
+		case hasDirs:
+			values, ok := scalarList(dirsNode)
+			if !ok || len(values) == 0 {
+				findings = append(findings, eco+": directories is not a nonempty sequence of scalar paths")
+			} else {
+				for _, dir := range values {
+					dirs = append(dirs, normalizeDir(dir))
+				}
+			}
+		default:
+			findings = append(findings, eco+": entry has no directory or directories")
+		}
+		label := eco + " " + strings.Join(dirs, ", ")
+
+		schedule, ok := mappingValue(item, "schedule")
+		scheduleKeys, isMapping := mappingKeys(schedule)
+		if !ok || !isMapping || len(scheduleKeys) != 1 || scheduleKeys[0].Value != "interval" {
+			findings = append(findings, label+": schedule is not only interval: monthly")
+		} else if interval, ok := scalarValue(schedule.Content[1]); !ok || interval != "monthly" {
+			findings = append(findings, label+": schedule is not only interval: monthly")
+		}
+
+		groups, ok := mappingValue(item, "groups")
 		if !ok {
-			t.Errorf("%s:%d: the %s entry has no directory", name, f.line, f.value)
+			findings = append(findings, label+": no groups")
 			continue
 		}
-		entry := [2]string{f.value, normalizeDir(dir.value)}
-		covered[entry] = true
-		if entry == [2]string{"github-actions", "/"} {
+		groupKeys, isMapping := mappingKeys(groups)
+		if !isMapping {
+			findings = append(findings, label+": groups is not a mapping")
+			continue
+		}
+		if len(groupKeys) != 1 {
+			findings = append(findings, fmt.Sprintf("%s: %d groups, want 1", label, len(groupKeys)))
+			continue
+		}
+		body, ok := mappingValue(groups, groupKeys[0].Value)
+		bodyKeys, isMapping := mappingKeys(body)
+		if !ok || !isMapping {
+			findings = append(findings, label+": the group is not a mapping")
+			continue
+		}
+		if len(bodyKeys) != 1 || bodyKeys[0].Value != "patterns" {
+			findings = append(findings, label+": the group has a setting besides patterns (group-by, applies-to, exclude-patterns or update-types)")
+			continue
+		}
+		patterns, _ := mappingValue(body, "patterns")
+		if values, ok := scalarList(patterns); !ok || !slices.Equal(values, []string{"*"}) {
+			findings = append(findings, label+`: group patterns are not exactly ["*"]`)
+		}
+
+		entries = append(entries, dependabotEntry{line: item.Line, ecosystem: eco, directories: dirs})
+	}
+
+	counts := make(map[string]int)
+	for _, e := range entries {
+		counts[e.ecosystem]++
+	}
+	for eco, count := range counts {
+		if count > 1 {
+			findings = append(findings, fmt.Sprintf("%s: %d entries, want 1", eco, count))
+		}
+	}
+	slices.Sort(findings)
+	return entries, findings
+}
+
+// dependabotCoverage returns the number of manifests, each manifest that no
+// entry covers (ecosystem and directory), and whether an entry covers
+// github-actions at "/".
+func dependabotCoverage(files []string, entries []dependabotEntry) (int, []string, bool) {
+	actions := false
+	for _, e := range entries {
+		if e.ecosystem == "github-actions" && slices.Contains(e.directories, "/") {
 			actions = true
 		}
 	}
-	if !actions {
-		t.Errorf("%s: no github-actions entry with directory /", name)
-	}
-
 	manifests := 0
-	for _, f := range repoFiles(t) {
+	var uncovered []string
+	for _, f := range files {
 		eco, ok := dependabotEcosystem(path.Base(f))
 		if !ok {
 			continue
@@ -1213,14 +1371,141 @@ func TestDependabotCoversManifests(t *testing.T) {
 		if dir != "." {
 			want = "/" + dir
 		}
-		if !covered[[2]string{eco, want}] {
-			t.Errorf("%s has no Dependabot entry (package-ecosystem %s, directory %s)", f, eco, want)
+		covered := false
+		for _, e := range entries {
+			if e.ecosystem == eco && slices.Contains(e.directories, want) {
+				covered = true
+			}
 		}
+		if !covered {
+			uncovered = append(uncovered, fmt.Sprintf("%s (package-ecosystem %s, directory %s)", f, eco, want))
+		}
+	}
+	return manifests, uncovered, actions
+}
+
+// TestDependabotCoversManifests guards row B13 of frostyard/core
+// docs/specs/repository-baseline.md: .github/dependabot.yml has 1 entry for
+// each manifest of the repository, the github-actions entry at "/", and the
+// monthly, one-entry, one-catch-all-group shape of ADR-0089 and ADR-0075.
+func TestDependabotCoversManifests(t *testing.T) {
+	const name = ".github/dependabot.yml"
+	fields := readYAML(t, name)
+	version, ok := topLevel(fields, "version")
+	if !ok {
+		t.Fatalf("%s: no version", name)
+	}
+	if version.value != "2" {
+		t.Errorf("%s:%d: version is %q, want 2", name, version.line, version.value)
+	}
+	data, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(name)))
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	entries, findings := dependabotEntries(string(data))
+	for _, finding := range findings {
+		t.Errorf("%s: %s", name, finding)
+	}
+
+	manifests, uncovered, actions := dependabotCoverage(repoFiles(t), entries)
+	for _, gap := range uncovered {
+		t.Errorf("%s has no Dependabot entry", gap)
+	}
+	if !actions {
+		t.Errorf("%s: no github-actions entry with directory /", name)
 	}
 	if manifests == 0 {
 		t.Fatal("no dependency manifest found")
 	}
-	t.Logf("%d manifests, %d Dependabot entries", manifests, len(covered))
+	t.Logf("%d manifests, %d Dependabot entries", manifests, len(entries))
+}
+
+// TestDependabotEntries checks the row B13 shape rules on a valid entry and on
+// the shapes that must fail: a weekly cadence, a scalar group pattern, an extra
+// or missing group, a nested or malformed updates list, and a duplicate mapping
+// key at the root, the entry or the group level.
+func TestDependabotEntries(t *testing.T) {
+	const good = `version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      go:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: golang.org/x/crypto/x509roots/fallback
+`
+	const groups = "    groups:\n      go:\n        patterns: [\"*\"]\n"
+	for _, tc := range []struct {
+		name string
+		doc  string
+		want []string
+	}{
+		{name: "monthly with 1 catch-all group", doc: good},
+		{name: "weekly cadence", doc: strings.Replace(good, "interval: monthly", "interval: weekly", 1), want: []string{"schedule is not only interval: monthly"}},
+		{name: "a day in the schedule", doc: strings.Replace(good, "interval: monthly", "interval: monthly\n      day: monday", 1), want: []string{"schedule is not only interval: monthly"}},
+		{name: "no schedule", doc: strings.Replace(good, "    schedule:\n      interval: monthly\n", "", 1), want: []string{"schedule is not only interval: monthly"}},
+		{name: "no groups", doc: strings.Replace(good, groups, "", 1), want: []string{"no groups"}},
+		{name: "a second group", doc: strings.Replace(good, groups, groups+"      extra:\n        patterns: [\"*\"]\n", 1), want: []string{"2 groups, want 1"}},
+		{name: "patterns are not star only", doc: strings.Replace(good, `patterns: ["*"]`, `patterns: ["golang.org/x/*"]`, 1), want: []string{"group patterns are not exactly"}},
+		{name: "scalar patterns", doc: strings.Replace(good, `patterns: ["*"]`, `patterns: "*"`, 1), want: []string{"group patterns are not exactly"}},
+		{name: "security applies-to", doc: strings.Replace(good, groups, "    groups:\n      go:\n        patterns: [\"*\"]\n        applies-to: security-updates\n", 1), want: []string{"a setting besides patterns"}},
+		{name: "group-by", doc: strings.Replace(good, groups, "    groups:\n      go:\n        patterns: [\"*\"]\n        group-by: dependency-name\n", 1), want: []string{"a setting besides patterns"}},
+		{name: "exclude-patterns filters the group", doc: strings.Replace(good, groups, "    groups:\n      go:\n        patterns: [\"*\"]\n        exclude-patterns: [\"example.com/*\"]\n", 1), want: []string{"a setting besides patterns"}},
+		{name: "block list patterns", doc: strings.Replace(good, `patterns: ["*"]`, "patterns:\n          - \"*\"", 1)},
+		{name: "flow schedule mapping", doc: strings.Replace(good, "    schedule:\n      interval: monthly", "    schedule: {interval: monthly}", 1)},
+		{name: "directories shape", doc: strings.Replace(good, "    directory: /", `    directories: ["/"]`, 1)},
+		{name: "no directory", doc: strings.Replace(good, "    directory: /\n", "", 1), want: []string{"no directory or directories"}},
+		{name: "directory is a sequence", doc: strings.Replace(good, "    directory: /", `    directory: ["/"]`, 1), want: []string{"directory is not a scalar path"}},
+		{name: "both directory and directories", doc: strings.Replace(good, "    directory: /", "    directory: /\n    directories: [\"/web\"]", 1), want: []string{"both directory and directories"}},
+		{name: "an item with no package-ecosystem", doc: strings.Replace(good, "  - package-ecosystem: gomod\n", "  -\n", 1), want: []string{"no package-ecosystem"}},
+		{name: "an item that is not a mapping", doc: "version: 2\nupdates:\n  - gomod\n", want: []string{"not a mapping"}},
+		{name: "a nested item", doc: "version: 2\nupdates:\n  - [gomod]\n", want: []string{"not a mapping"}},
+		{name: "invalid YAML", doc: "version: 2\nupdates: [\n", want: []string{"not valid YAML"}},
+		{name: "updates is not a sequence", doc: "version: 2\nupdates: {}\n", want: []string{"updates is not a nonempty YAML sequence"}},
+		{name: "no updates", doc: "version: 2\n", want: []string{"updates is not a nonempty YAML sequence"}},
+		{name: "groups is not a mapping", doc: strings.Replace(good, groups, "    groups: []\n", 1), want: []string{"groups is not a mapping"}},
+		{name: "a second entry for 1 ecosystem", doc: good + "  - package-ecosystem: gomod\n    directory: /web\n    schedule:\n      interval: monthly\n    groups:\n      go:\n        patterns: [\"*\"]\n", want: []string{"gomod: 2 entries, want 1"}},
+		{name: "a duplicate schedule key", doc: good + "    schedule:\n      interval: weekly\n", want: []string{"already defined"}},
+		{name: "a duplicate root updates key", doc: good + "updates:\n  - package-ecosystem: gomod\n    directory: /\n    schedule:\n      interval: weekly\n    groups:\n      go:\n        patterns: [\"*\"]\n", want: []string{"already defined"}},
+		{name: "a duplicate groups key", doc: good + "    groups:\n      one:\n        patterns: [\"*\"]\n      two:\n        patterns: [\"*\"]\n", want: []string{"already defined"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, findings := dependabotEntries(tc.doc)
+			if len(findings) != len(tc.want) {
+				t.Fatalf("findings = %q, want %d: %q", findings, len(tc.want), tc.want)
+			}
+			for i, want := range tc.want {
+				if !strings.Contains(findings[i], want) {
+					t.Errorf("finding %q does not hold %q", findings[i], want)
+				}
+			}
+		})
+	}
+}
+
+// TestDependabotCoverage checks that a manifest without an entry still fails:
+// the repository's current YAML covers web/package.json, and an npm manifest in
+// a directory that no entry names is reported.
+func TestDependabotCoverage(t *testing.T) {
+	const name = ".github/dependabot.yml"
+	data, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(name)))
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	entries, findings := dependabotEntries(string(data))
+	if len(findings) != 0 {
+		t.Fatalf("%s: %q", name, findings)
+	}
+	if manifests, uncovered, actions := dependabotCoverage([]string{"web/package.json"}, entries); manifests != 1 || len(uncovered) != 0 || !actions {
+		t.Errorf("web/package.json: %d manifests, uncovered %q, actions %v", manifests, uncovered, actions)
+	}
+	manifests, uncovered, _ := dependabotCoverage([]string{"web/package.json", "internal/notes/package.json"}, entries)
+	if manifests != 2 || len(uncovered) != 1 || !strings.HasPrefix(uncovered[0], "internal/notes/package.json (package-ecosystem npm, directory /internal/notes)") {
+		t.Errorf("manifest with no entry: %d manifests, uncovered %q, want 1 gap for internal/notes/package.json", manifests, uncovered)
+	}
 }
 
 // riskMarkers returns the source fragments that mark a Go file as a risk path:

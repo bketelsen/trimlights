@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-04",
+  "scope": "workflowcheck",
+  "correction": "Read .github/dependabot.yml with a YAML decoder that rejects a duplicate mapping key at any depth before any lookup: a yaml.Node keeps both values and a first-match lookup silently accepts the first.",
+  "evidence": "bketelsen/trimlights#91 branch chore/guard-monthly-dependabot at 90abca01e34f523727c9c703396f7acd93f40aa2: cross-review round 1 probes with a duplicate schedule, a duplicate root updates key and a duplicate groups key passed the B13 guard. TestDependabotEntries now fails each probe, and a duplicate schedule in the fixture fails make verify.",
+  "promoted_to": "internal/workflowcheck/baseline_test.go"
+}

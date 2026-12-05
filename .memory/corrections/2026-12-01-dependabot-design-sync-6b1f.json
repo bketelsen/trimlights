@@ -3,5 +3,5 @@
   "scope": "dependencies",
   "correction": "When the Dependabot schedule or grouping changes, update docs/design/application.md so the design states the configured policy.",
   "evidence": "bketelsen/trimlights c4a72d32513ef1eb117cef7856e0cbfd1a80f18d still claimed weekly updates; Mohiam review of the monthly YAML found the stale design text (base 94b2aab909a1966d4b038a503134bad26b1dd30f)",
-  "promoted_to": ""
+  "promoted_to": "AGENTS.md"
 }
