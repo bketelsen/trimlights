@@ -1233,9 +1233,16 @@ func scalarList(node *yaml.Node) ([]string, bool) {
 // catches every otherwise eligible version update. Other entry settings
 // (ignore, labels, versioning-strategy, cooldown and so on) stay untouched.
 func dependabotEntries(text string) ([]dependabotEntry, []string) {
+	// A yaml.Node keeps both halves of a duplicate mapping key, and a lookup
+	// would take the first, so decode into a map first: yaml.v3 rejects a
+	// duplicate key at any depth, as core's B13 check does.
+	var value any
+	if err := yaml.Unmarshal([]byte(text), &value); err != nil {
+		return nil, []string{"the file is not valid YAML: " + err.Error()}
+	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
-		return nil, []string{"not valid YAML: " + err.Error()}
+		return nil, []string{"the file is not valid YAML: " + err.Error()}
 	}
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, []string{"the document is not a YAML mapping"}
@@ -1415,7 +1422,8 @@ func TestDependabotCoversManifests(t *testing.T) {
 
 // TestDependabotEntries checks the row B13 shape rules on a valid entry and on
 // the shapes that must fail: a weekly cadence, a scalar group pattern, an extra
-// or missing group, and a nested or malformed updates list.
+// or missing group, a nested or malformed updates list, and a duplicate mapping
+// key at the root, the entry or the group level.
 func TestDependabotEntries(t *testing.T) {
 	const good = `version: 2
 updates:
@@ -1460,6 +1468,9 @@ updates:
 		{name: "no updates", doc: "version: 2\n", want: []string{"updates is not a nonempty YAML sequence"}},
 		{name: "groups is not a mapping", doc: strings.Replace(good, groups, "    groups: []\n", 1), want: []string{"groups is not a mapping"}},
 		{name: "a second entry for 1 ecosystem", doc: good + "  - package-ecosystem: gomod\n    directory: /web\n    schedule:\n      interval: monthly\n    groups:\n      go:\n        patterns: [\"*\"]\n", want: []string{"gomod: 2 entries, want 1"}},
+		{name: "a duplicate schedule key", doc: good + "    schedule:\n      interval: weekly\n", want: []string{"already defined"}},
+		{name: "a duplicate root updates key", doc: good + "updates:\n  - package-ecosystem: gomod\n    directory: /\n    schedule:\n      interval: weekly\n    groups:\n      go:\n        patterns: [\"*\"]\n", want: []string{"already defined"}},
+		{name: "a duplicate groups key", doc: good + "    groups:\n      one:\n        patterns: [\"*\"]\n      two:\n        patterns: [\"*\"]\n", want: []string{"already defined"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, findings := dependabotEntries(tc.doc)
