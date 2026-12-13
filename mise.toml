@@ -10,6 +10,6 @@ lockfile = true
 
 [tools]
 # make lint, and so make verify, check and ci; the Makefile checks this release.
-golangci-lint = "2.15.0"
+golangci-lint = "2.16.0"
 # make bump, via svu next (tags a release; ADR-0015).
 svu = "3.4.1"
