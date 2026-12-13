@@ -9,7 +9,7 @@ require (
 	github.com/nathan-osman/go-sunrise v1.1.0
 	github.com/spf13/cobra v1.10.2
 	go.yaml.in/yaml/v3 v3.0.6
-	golang.org/x/crypto/x509roots/fallback v0.0.0-20261204221139-988db5b9fb6e
+	golang.org/x/crypto/x509roots/fallback v0.0.0-20261211175646-6ecee1051c3c
 	golang.org/x/image v0.48.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.50.0
