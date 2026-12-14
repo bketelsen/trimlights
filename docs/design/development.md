@@ -17,9 +17,9 @@ locally without the household controller. The root
 Run `mise install` for the pinned tools: Go 1.27.5 comes from the `go` line of
 `go.mod`, which is both the minimum and the only Go version in `go.mod`; the
 CI workflow sets up the same release. golangci-lint 2.16.0 and svu
-come from `mise.toml` (checksums in `mise.lock`). Use Node 24.19.0 and pnpm
+come from `mise.toml` (checksums in `mise.lock`). Use Node 24.24.0 and pnpm
 11.25.0 (versions pinned in CI). `web/package.json` also pins pnpm
-(`packageManager`, with its hash) and requires Node 24.19.0 or later
+(`packageManager`, with its hash) and requires Node 24.24.0 or later
 (`engines`). Node is only a build dependency.
 
 ```sh

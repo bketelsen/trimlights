@@ -91,7 +91,7 @@ make verify    # tidy, gofmt, vet, lint, race tests, doc links; no pnpm, no writ
 make check     # gofmt -w, then make ci (CI runs make ci)
 ```
 
-`make ci` also needs Node 24.19.0 and pnpm 11.25.0 for the web app. No target
+`make ci` also needs Node 24.24.0 and pnpm 11.25.0 for the web app. No target
 contacts lighting hardware. The
 [development guide](docs/design/development.md) has the details and the local
 development API.
